@@ -1,0 +1,395 @@
+import tkinter as tk
+from tkinter import ttk, messagebox, simpledialog
+import sqlite3
+from datetime import datetime
+import re
+
+class ITJobTracker:
+    def __init__(self, root):
+        # 设置中文字体支持
+        self.root = root
+        self.root.title("IT岗位求职记录系统 - 赵梓腾 20234278")
+        self.root.geometry("900x700")
+        self.root.minsize(800, 600)
+        
+        # 初始化数据库
+        self.initialize_database()
+        
+        # 创建UI
+        self.create_widgets()
+        
+        # 加载数据
+        self.load_jobs()
+    
+    def initialize_database(self):
+        """初始化SQLite数据库"""
+        try:
+            # 连接数据库
+            self.conn = sqlite3.connect('it_jobs.db')
+            self.cursor = self.conn.cursor()
+            
+            # 创建岗位表
+            self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company TEXT NOT NULL,
+                position TEXT NOT NULL,
+                salary TEXT,
+                requirements TEXT,
+                location TEXT,
+                post_date TEXT,
+                status TEXT DEFAULT '待投递',
+                notes TEXT,
+                added_date TEXT
+            )
+            ''')
+            
+            self.conn.commit()
+        except sqlite3.Error as e:
+            messagebox.showerror("数据库错误", f"初始化数据库失败: {e}")
+    
+    def create_widgets(self):
+        """创建GUI组件"""
+        # 主框架
+        main_frame = ttk.Frame(self.root, padding=10)
+        main_frame.pack(fill=tk.BOTH, expand=True)
+        
+        # 顶部操作栏
+        top_frame = ttk.Frame(main_frame, padding=5)
+        top_frame.pack(fill=tk.X)
+        
+        # 添加按钮
+        ttk.Button(top_frame, text="添加岗位", command=self.add_job).pack(side=tk.LEFT, padx=5)
+        
+        # 更新按钮
+        ttk.Button(top_frame, text="更新岗位", command=self.update_job).pack(side=tk.LEFT, padx=5)
+        
+        # 删除按钮
+        ttk.Button(top_frame, text="删除岗位", command=self.delete_job).pack(side=tk.LEFT, padx=5)
+        
+        # 刷新按钮
+        ttk.Button(top_frame, text="刷新列表", command=self.load_jobs).pack(side=tk.LEFT, padx=5)
+        
+        # 搜索框
+        ttk.Label(top_frame, text="搜索:").pack(side=tk.LEFT, padx=(20, 5))
+        self.search_var = tk.StringVar()
+        self.search_var.trace_add("write", lambda *args: self.load_jobs())
+        ttk.Entry(top_frame, textvariable=self.search_var, width=30).pack(side=tk.LEFT, padx=5)
+        
+        # 筛选条件
+        ttk.Label(top_frame, text="状态:").pack(side=tk.LEFT, padx=(20, 5))
+        self.filter_status_var = tk.StringVar(value="全部")
+        status_combobox = ttk.Combobox(top_frame, textvariable=self.filter_status_var, values=["全部", "待投递", "已投递", "面试中", "已录用", "已拒绝"])
+        status_combobox.pack(side=tk.LEFT, padx=5)
+        status_combobox.bind("<<ComboboxSelected>>", lambda *args: self.load_jobs())
+        
+        # 表格框架
+        table_frame = ttk.Frame(main_frame)
+        table_frame.pack(fill=tk.BOTH, expand=True, pady=10)
+        
+        # 创建表格
+        self.tree = ttk.Treeview(table_frame, columns=("id", "company", "position", "salary", "location", "status", "post_date"), show="headings")
+        
+        # 设置列宽和标题
+        self.tree.column("id", width=50, anchor=tk.CENTER)
+        self.tree.column("company", width=150, anchor=tk.W)
+        self.tree.column("position", width=150, anchor=tk.W)
+        self.tree.column("salary", width=100, anchor=tk.CENTER)
+        self.tree.column("location", width=100, anchor=tk.W)
+        self.tree.column("status", width=100, anchor=tk.CENTER)
+        self.tree.column("post_date", width=120, anchor=tk.CENTER)
+        
+        # 设置列标题
+        self.tree.heading("id", text="ID")
+        self.tree.heading("company", text="企业名称")
+        self.tree.heading("position", text="岗位名称")
+        self.tree.heading("salary", text="薪资")
+        self.tree.heading("location", text="工作地点")
+        self.tree.heading("status", text="状态")
+        self.tree.heading("post_date", text="发布日期")
+        
+        # 绑定双击事件
+        self.tree.bind("<<TreeviewSelect>>", self.on_item_select)
+        self.tree.bind("<Double-1>", lambda event: self.update_job())
+        
+        # 添加滚动条
+        scrollbar_y = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree.yview)
+        scrollbar_x = ttk.Scrollbar(table_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
+        self.tree.configure(yscroll=scrollbar_y.set, xscroll=scrollbar_x.set)
+        
+        # 布局表格和滚动条
+        scrollbar_y.pack(side=tk.RIGHT, fill=tk.Y)
+        scrollbar_x.pack(side=tk.BOTTOM, fill=tk.X)
+        self.tree.pack(fill=tk.BOTH, expand=True)
+        
+        # 状态栏
+        status_frame = ttk.Frame(self.root, relief=tk.SUNKEN)
+        status_frame.pack(side=tk.BOTTOM, fill=tk.X)
+        
+        # 开发者信息
+        self.dev_info_var = tk.StringVar()
+        self.dev_info_var.set("开发者: 赵梓腾  学号: 20234278")
+        ttk.Label(status_frame, textvariable=self.dev_info_var, anchor=tk.W, padding=(5, 2)).pack(side=tk.LEFT)
+        
+        # 记录数量
+        self.count_var = tk.StringVar()
+        self.count_var.set("共 0 条记录")
+        ttk.Label(status_frame, textvariable=self.count_var, anchor=tk.E, padding=(5, 2)).pack(side=tk.RIGHT)
+    
+    def load_jobs(self):
+        """从数据库加载岗位信息到表格"""
+        # 清空现有数据
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        
+        try:
+            # 构建查询条件
+            search_text = self.search_var.get().strip()
+            status_filter = self.filter_status_var.get()
+            
+            query = "SELECT * FROM jobs WHERE 1=1"
+            params = []
+            
+            # 添加搜索条件
+            if search_text:
+                query += " AND (company LIKE ? OR position LIKE ? OR requirements LIKE ?)"
+                search_param = f"%{search_text}%"
+                params.extend([search_param, search_param, search_param])
+            
+            # 添加状态筛选
+            if status_filter != "全部":
+                query += " AND status = ?"
+                params.append(status_filter)
+            
+            print(f"执行查询: {query}")
+            print(f"查询参数: {params}")
+            
+            # 按添加日期降序排列
+            query += " ORDER BY added_date DESC"
+            
+            # 执行查询
+            self.cursor.execute(query, params)
+            jobs = self.cursor.fetchall()
+            
+            # 将数据添加到表格
+            for job in jobs:
+                self.tree.insert("", tk.END, values=(job[0], job[1], job[2], job[3], job[5], job[7], job[6]))
+            
+            # 更新记录数量
+            self.count_var.set(f"共 {len(jobs)} 条记录")
+            
+        except sqlite3.Error as e:
+            messagebox.showerror("数据库错误", f"加载数据失败: {e}")
+    
+    def on_item_select(self, event):
+        """选择表格项时的处理"""
+        # 可以在这里添加选中项的处理逻辑
+        pass
+    
+    def add_job(self):
+        """添加新岗位"""
+        # 创建添加岗位的对话框
+        dialog = JobDialog(self.root, "添加岗位", self)
+        if dialog.result:
+            job_data = dialog.result
+            
+            try:
+                # 插入到数据库
+                self.cursor.execute('''
+                INSERT INTO jobs (company, position, salary, requirements, location, post_date, status, notes, added_date)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (job_data['company'], job_data['position'], job_data['salary'], 
+                      job_data['requirements'], job_data['location'], job_data['post_date'], 
+                      job_data['status'], job_data['notes'], datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
+                
+                self.conn.commit()
+                print(f"添加的岗位数据: {job_data}")
+                messagebox.showinfo("成功", "岗位添加成功")
+                # 确保筛选条件不会过滤新添加的数据
+                if self.filter_status_var.get() != "全部":
+                    self.filter_status_var.set("全部")
+                self.load_jobs()
+                
+            except sqlite3.Error as e:
+                self.conn.rollback()
+                messagebox.showerror("数据库错误", f"添加岗位失败: {e}")
+    
+    def update_job(self):
+        """更新选中的岗位"""
+        selected_items = self.tree.selection()
+        if not selected_items:
+            messagebox.showwarning("警告", "请先选择要更新的岗位")
+            return
+        
+        # 获取选中项的数据
+        selected_item = selected_items[0]
+        job_id = self.tree.item(selected_item, "values")[0]
+        
+        try:
+            # 查询数据库获取完整信息
+            self.cursor.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
+            job = self.cursor.fetchone()
+            
+            if job:
+                # 预填充数据
+                job_data = {
+                    'company': job[1],
+                    'position': job[2],
+                    'salary': job[3] or '',
+                    'requirements': job[4] or '',
+                    'location': job[5] or '',
+                    'post_date': job[6] or '',
+                    'status': job[7],
+                    'notes': job[8] or ''
+                }
+                
+                # 创建更新对话框
+                dialog = JobDialog(self.root, "更新岗位", self, job_data)
+                if dialog.result:
+                    updated_data = dialog.result
+                    
+                    # 更新数据库
+                    self.cursor.execute('''
+                    UPDATE jobs SET company = ?, position = ?, salary = ?, requirements = ?, 
+                                   location = ?, post_date = ?, status = ?, notes = ?
+                    WHERE id = ?
+                    ''', (updated_data['company'], updated_data['position'], updated_data['salary'], 
+                          updated_data['requirements'], updated_data['location'], updated_data['post_date'], 
+                          updated_data['status'], updated_data['notes'], job_id))
+                    
+                    self.conn.commit()
+                    messagebox.showinfo("成功", "岗位更新成功")
+                    self.load_jobs()
+                    
+        except sqlite3.Error as e:
+            self.conn.rollback()
+            messagebox.showerror("数据库错误", f"更新岗位失败: {e}")
+    
+    def delete_job(self):
+        """删除选中的岗位"""
+        selected_items = self.tree.selection()
+        if not selected_items:
+            messagebox.showwarning("警告", "请先选择要删除的岗位")
+            return
+        
+        # 确认删除
+        if messagebox.askyesno("确认删除", "确定要删除选中的岗位吗？"):
+            try:
+                # 删除选中的岗位
+                for item in selected_items:
+                    job_id = self.tree.item(item, "values")[0]
+                    self.cursor.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+                
+                self.conn.commit()
+                messagebox.showinfo("成功", "岗位删除成功")
+                self.load_jobs()
+                
+            except sqlite3.Error as e:
+                self.conn.rollback()
+                messagebox.showerror("数据库错误", f"删除岗位失败: {e}")
+
+class JobDialog(simpledialog.Dialog):
+    def __init__(self, parent, title, app, job_data=None):
+        self.app = app
+        self.job_data = job_data or {}
+        self.result = None
+        super().__init__(parent, title)
+    
+    def body(self, master):
+        """创建对话框主体"""
+        # 表单框架
+        form_frame = ttk.Frame(master, padding=10)
+        form_frame.pack(fill=tk.BOTH, expand=True)
+        
+        # 企业名称
+        ttk.Label(form_frame, text="企业名称*:").grid(row=0, column=0, sticky=tk.W, pady=5)
+        self.company_var = tk.StringVar(value=self.job_data.get('company', ''))
+        ttk.Entry(form_frame, textvariable=self.company_var, width=50).grid(row=0, column=1, pady=5)
+        
+        # 岗位名称
+        ttk.Label(form_frame, text="岗位名称*:").grid(row=1, column=0, sticky=tk.W, pady=5)
+        self.position_var = tk.StringVar(value=self.job_data.get('position', ''))
+        ttk.Entry(form_frame, textvariable=self.position_var, width=50).grid(row=1, column=1, pady=5)
+        
+        # 薪资
+        ttk.Label(form_frame, text="薪资:").grid(row=2, column=0, sticky=tk.W, pady=5)
+        self.salary_var = tk.StringVar(value=self.job_data.get('salary', ''))
+        ttk.Entry(form_frame, textvariable=self.salary_var, width=50).grid(row=2, column=1, pady=5)
+        
+        # 工作地点
+        ttk.Label(form_frame, text="工作地点:").grid(row=3, column=0, sticky=tk.W, pady=5)
+        self.location_var = tk.StringVar(value=self.job_data.get('location', ''))
+        ttk.Entry(form_frame, textvariable=self.location_var, width=50).grid(row=3, column=1, pady=5)
+        
+        # 发布日期
+        ttk.Label(form_frame, text="发布日期:").grid(row=4, column=0, sticky=tk.W, pady=5)
+        self.post_date_var = tk.StringVar(value=self.job_data.get('post_date', ''))
+        ttk.Entry(form_frame, textvariable=self.post_date_var, width=50).grid(row=4, column=1, pady=5)
+        ttk.Label(form_frame, text="(格式: YYYY-MM-DD)").grid(row=4, column=2, sticky=tk.W, pady=5)
+        
+        # 状态
+        ttk.Label(form_frame, text="状态:").grid(row=5, column=0, sticky=tk.W, pady=5)
+        self.status_var = tk.StringVar(value=self.job_data.get('status', '待投递'))
+        status_combobox = ttk.Combobox(form_frame, textvariable=self.status_var, 
+                                     values=["待投递", "已投递", "面试中", "已录用", "已拒绝"])
+        status_combobox.grid(row=5, column=1, pady=5, sticky=tk.W)
+        
+        # 岗位要求
+        ttk.Label(form_frame, text="岗位要求:").grid(row=6, column=0, sticky=tk.NW, pady=5)
+        self.requirements_var = tk.Text(form_frame, width=50, height=5)
+        self.requirements_var.grid(row=6, column=1, pady=5)
+        self.requirements_var.insert(tk.END, self.job_data.get('requirements', ''))
+        
+        # 添加滚动条
+        scrollbar = ttk.Scrollbar(form_frame, orient=tk.VERTICAL, command=self.requirements_var.yview)
+        self.requirements_var.configure(yscroll=scrollbar.set)
+        scrollbar.grid(row=6, column=2, sticky=tk.NS, pady=5)
+        
+        # 备注
+        ttk.Label(form_frame, text="备注:").grid(row=7, column=0, sticky=tk.NW, pady=5)
+        self.notes_var = tk.Text(form_frame, width=50, height=3)
+        self.notes_var.grid(row=7, column=1, pady=5)
+        self.notes_var.insert(tk.END, self.job_data.get('notes', ''))
+        
+        return self.company_var.get()  # 设置焦点
+    
+    def validate(self):
+        """验证输入"""
+        # 验证必填字段
+        company = self.company_var.get().strip()
+        position = self.position_var.get().strip()
+        
+        if not company:
+            messagebox.showerror("错误", "企业名称不能为空")
+            return False
+        
+        if not position:
+            messagebox.showerror("错误", "岗位名称不能为空")
+            return False
+        
+        # 验证日期格式
+        post_date = self.post_date_var.get().strip()
+        if post_date:
+            if not re.match(r'^\d{4}-\d{2}-\d{2}$', post_date):
+                messagebox.showerror("错误", "日期格式不正确，请使用YYYY-MM-DD格式")
+                return False
+        
+        return True
+    
+    def apply(self):
+        """应用更改"""
+        self.result = {
+            'company': self.company_var.get().strip(),
+            'position': self.position_var.get().strip(),
+            'salary': self.salary_var.get().strip(),
+            'requirements': self.requirements_var.get("1.0", tk.END).strip(),
+            'location': self.location_var.get().strip(),
+            'post_date': self.post_date_var.get().strip(),
+            'status': self.status_var.get(),
+            'notes': self.notes_var.get("1.0", tk.END).strip()
+        }
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = ITJobTracker(root)
+    root.mainloop()
